@@ -29,7 +29,7 @@ async function fetchLive() {
       if (!res.ok) continue;
       const txt = await res.text();
       const rows = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1)).table.rows;
-      if (rows.length) return rows;
+      if (rows.length) return { rows, cols: JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1)).table.cols };
     } catch (e) { console.log('fetch fail', tab, e.message); }
   }
   return null;
@@ -42,12 +42,14 @@ if (!live) { console.log('Sheet nahi mili / khali - backup me kuchh nahi badla.'
 const today = new Date().toISOString().slice(0, 10);
 const liveKeys = new Set();
 let added = 0, updated = 0;
-for (const r of live) {
+for (const r of live.rows) {
   const c = r.c || [];
   if (!cellText(c[1]).trim()) continue;                       // naam nahi to chhodo
   const key = rowKey(c);
   liveKeys.add(key);
-  const v = Array.from({ length: 11 }, (_, i) => (i === 0 ? (c[0] && (c[0].f || cellText(c[0]))) || '' : cellText(c[i])));
+  let width = 11;                                              // naye sawal (jaise Blood Group) 12vi+ column me aate hain
+  for (let i = 11; i < 26; i++) if (cellText(c[i]).trim()) width = i + 1;
+  const v = Array.from({ length: width }, (_, i) => (i === 0 ? (c[0] && (c[0].f || cellText(c[0]))) || '' : cellText(c[i])));
   const prev = old.rows[key];
   if (!prev) { old.rows[key] = { v, first: today }; added++; }
   else {
@@ -60,12 +62,16 @@ for (const [k, e] of Object.entries(old.rows)) if (!liveKeys.has(k) && !e.gone) 
 
 const sorted = Object.fromEntries(Object.entries(old.rows).sort(([a], [b]) => a.localeCompare(b)));
 fs.mkdirSync(DIR, { recursive: true });
-fs.writeFileSync(JSON_FILE, JSON.stringify({ rows: sorted }, null, 1) + '\n');
+const head = live.cols.map(c => c.label || '');
+while (head.length && !head[head.length - 1]) head.pop();
+fs.writeFileSync(JSON_FILE, JSON.stringify({ head, rows: sorted }, null, 1) + '\n');
 
 // Excel me seedha khulne wali backup file (hindi ke liye BOM)
 const q = s => `"${String(s).replace(/"/g, '""')}"`;
-const csv = [[...HEAD, 'sheet me abhi hai?', 'sheet se hata (tarikh)'].map(q).join(',')]
-  .concat(Object.values(sorted).map(e => [...e.v, e.gone ? 'NAHI' : 'haan', e.gone || ''].map(q).join(',')));
+const width = Math.max(11, ...Object.values(sorted).map(e => e.v.length));
+const names = Array.from({ length: width }, (_, i) => HEAD[i] || head[i] || `column ${i + 1}`);
+const csv = [[...names, 'sheet me abhi hai?', 'sheet se hata (tarikh)'].map(q).join(',')]
+  .concat(Object.values(sorted).map(e => [...Array.from({ length: width }, (_, i) => e.v[i] ?? ''), e.gone ? 'NAHI' : 'haan', e.gone || ''].map(q).join(',')));
 fs.writeFileSync(CSV_FILE, '﻿' + csv.join('\r\n') + '\r\n');
 
 console.log(`live ${liveKeys.size} | naye ${added} | badle ${updated} | sheet se gayab ${gone} | backup me kul ${Object.keys(sorted).length}`);

@@ -110,7 +110,7 @@ const fixNaamBasic = s => s.replace(/\s+/g, ' ').replace(/\bji\b/gi, 'जी').t
 
 const CORR = typeof CORRECTIONS !== 'undefined' ? CORRECTIONS : {};   // corrections.js : हाथ से सुधार
 
-function rowsToPeople(rows) {
+function rowsToPeople(rows, bi = -1) {
   const out = [];
   for (const r of rows) {
     const c = i => cellText(r.c[i]);
@@ -123,6 +123,7 @@ function rowsToPeople(rows) {
       phone: toEn(c(4)).replace(/\D/g, '').slice(-10),
       dob: fixDob(c(5)), kaam: fixHinglish(c(6).trim()), samay: fixTime(c(7)),
       ganvesh: c(8).trim(), varsh: fixVarsh(c(9)), shikshan: c(10).trim(),
+      blood: bi >= 0 ? fixBlood(c(bi)) : '',
     };
     Object.assign(p, CORR[raw] || {});
     out.push(p);
@@ -197,22 +198,24 @@ async function loadBackup() {
       const res = await fetch(u, { cache: 'no-store' });
       if (!res.ok) continue;
       const j = await res.json();
-      return Object.entries(j.rows || {}).map(([key, e]) => ({ key, v: e.v }));
+      return Object.assign(Object.entries(j.rows || {}).map(([key, e]) => ({ key, v: e.v })), { head: j.head || [] });
     } catch (e) {}
   }
-  return [];
+  return Object.assign([], { head: [] });
 }
 const liveKey = c => (c[0] && (c[0].f || c[0].v)) ? String(c[0].f || c[0].v) : `${cellText(c[1]).trim()}|${cellText(c[4])}`;
 const bkRow = b => ({ c: b.v.map(v => ({ v })) });
 
 async function loadSheet() {
   const status = $('status');
-  let live = null;
+  let live = null, labels = [];
   try {
     const res = await fetch(SHEET_URL, { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);
     const txt = await res.text();
-    live = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1)).table.rows.filter(r => r.c && r.c[1] && r.c[1].v);
+    const table = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1)).table;
+    labels = table.cols.map(c => c.label || '');
+    live = table.rows.filter(r => r.c && r.c[1] && r.c[1].v);
     if (!live.length) live = null;
   } catch (e) { live = null; }
   const bk = await loadBackup();
@@ -235,7 +238,7 @@ async function loadSheet() {
     return;
   }
 
-  const people = rowsToPeople(rows);
+  const people = rowsToPeople(rows, findBloodIdx(live ? labels : bk.head));
   if (!people.length) { status.textContent = 'ऑफ़लाइन – पिछली सेव सूची दिखाई जा रही है'; return; }
   applyTranslit(people);                           // पहले से याद किए नाम तुरंत
   const changed = JSON.stringify(people) !== JSON.stringify(DATA);
@@ -254,6 +257,129 @@ $('status').addEventListener('click', e => {
   try { localStorage.setItem(BK_ON, lsGet(BK_ON) === '1' ? '0' : '1'); } catch (err) {}
   loadSheet();
 });
+
+/* ---------- आयु / विद्यार्थी / रक्त समूह ---------- */
+// रक्त समूह: "a positive", "ओ +ve", "AB-" ... → A+ / O+ / AB- ; सिर्फ़ अक्षर लिखा हो तो वही (जैसे "B")
+function fixBlood(s) {
+  let t = toEn(s).toLowerCase().replace(/\s+/g, ' ');
+  if (!t) return '';
+  t = t.replace(/ए\s*बी|एबी/g, 'ab').replace(/ओ/g, 'o').replace(/बी/g, 'b').replace(/ए/g, 'a')
+    .replace(/पॉजिटिव|पाजिटिव|पोजिटिव|पॉज़िटिव|positive|positve|\bpos\b|धन/g, '+')
+    .replace(/नेगेटिव|नेगटिव|नैगेटिव|negative|negtive|\bneg\b|ऋण/g, '-')
+    .replace(/\+\s*ve|\bve\s*\+/g, '+').replace(/-\s*ve|\bve\s*-/g, '-').replace(/[−–—]/g, '-');
+  let m = t.match(/(?:^|[^a-z])(ab|a|b|o)\s*([+-])/);
+  if (m) return m[1].toUpperCase() + m[2];
+  m = t.match(/^\(?(ab|a|b|o)\)?$/);
+  return m ? m[1].toUpperCase() : '';
+}
+const BLOOD_ORDER = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+// शीट के हेडर में "रक्त / ब्लड / blood" वाला कॉलम (नया फ़ील्ड जुड़ने पर अपने आप मिल जाता है)
+const findBloodIdx = labels => (labels || []).findIndex(l => /रक्त|ब्लड|blood|b\.?\s?group/i.test(l || ''));
+
+// आयु (पूरे वर्ष). सिर्फ़ साल लिखा हो तो साल का अंतर
+function ageOf(p) {
+  const n = new Date(), y0 = n.getFullYear();
+  let m = String(p.dob || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (m) {
+    const d = +m[1], mo = +m[2], y = +m[3];
+    if (y < 1900 || y > y0) return null;
+    let a = y0 - y;
+    if (n.getMonth() + 1 < mo || (n.getMonth() + 1 === mo && n.getDate() < d)) a--;
+    return a >= 0 ? a : null;
+  }
+  m = String(p.dob || '').match(/^(\d{4})$/);
+  return m && +m[1] >= 1900 && +m[1] <= y0 ? y0 - +m[1] : null;
+}
+
+// विद्यार्थी: 'college' / 'school' / '' — शिक्षा/व्यवसाय के खाने और आयु से अंदाज़ा. गलत हो तो corrections.js में student: 'college' | 'school' | 'none' लिखें
+const JOB_RE = /नौकरी|job|business|व्यवसाय|व्यापार|कार्य|काम|संस्थान|company|कंपनी|work|दुकान|shop|कार्यरत/i;
+function kindOf(p) {
+  if (p.student) return p.student === 'none' ? '' : p.student;
+  const s = String(p.kaam || ''), a = ageOf(p);
+  const schoolClass = /(?:^|[^\d])(?:[5-9]|1[0-2])\s*(?:th|वीं|वी|वां)?\s*(?:विद्यार्थी|pursuing|class|कक्षा)/i.test(s);
+  const collegeW = /महाविद्यालय|mahavidyalay|कॉलेज|college|b\.?\s?tech|btech|bba|bca|mba|b\.?\s?sc|b\.?\s?com|ग्रेजुएशन|graduation|pursuing|university|विश्वविद्यालय/i.test(s);
+  const studentW = /विद्यार्थी|bidyarthi|vidyarthi|student|स्टूडेंट|छात्र|pursuing|महाविद्यालय|mahavidyalay|हाई\s*स्कूल|माध्यमिक/i.test(s);
+  const schoolOk = a == null || a <= 20, collegeOk = a == null || a <= 32;
+  if (studentW) {
+    if (schoolClass) return schoolOk ? 'school' : '';
+    if (collegeW) return collegeOk ? 'college' : '';
+    if (/हाई\s*स्कूल|माध्यमिक|school/i.test(s)) return schoolOk ? 'school' : '';
+    return a == null || a >= 18 ? (collegeOk ? 'college' : '') : 'school';   // सिर्फ़ "विद्यार्थी" लिखा हो: आयु से तय
+  }
+  if (collegeW && !JOB_RE.test(s) && a != null && a <= 25) return 'college';   // "B. Com", "ग्रेजुएशन" (काम का ज़िक्र नहीं, कम उम्र)
+  if (/^\s*(?:8|9|10|11|12)\s*(?:(?:th|वीं|वी)(?![a-zA-Z])|$)/i.test(s) && !JOB_RE.test(s) && a != null && a <= 19) return 'school';
+  return '';
+}
+const KIND_LABEL = { college: '🎓 कॉलेज विद्यार्थी', school: '🏫 स्कूल विद्यार्थी' };
+
+/* ---------- फ़िल्टर और क्रम ---------- */
+const FILTER = { type: '', min: '', max: '', blood: '', sort: 'addr' };
+let FD = [];                                   // फ़िल्टर के बाद की पूरी सूची (मोहल्ला/गली चुनने से पहले)
+const AGE_PRESETS = { '': 'अपनी सीमा', '0-17': 'बच्चे / किशोर (17 तक)', '18-25': 'युवा (18–25)', '26-40': 'प्रौढ़ (26–40)', '41-60': '41–60', '61-120': 'वरिष्ठ (61+)' };
+
+function applyFilters(list) {
+  return list.filter(p => {
+    const k = kindOf(p), a = ageOf(p);
+    if (FILTER.type === 'college' && k !== 'college') return false;
+    if (FILTER.type === 'school' && k !== 'school') return false;
+    if (FILTER.type === 'work' && k) return false;
+    if (FILTER.min !== '' && (a == null || a < +FILTER.min)) return false;
+    if (FILTER.max !== '' && (a == null || a > +FILTER.max)) return false;
+    if (FILTER.blood === 'other') { if (!p.blood || BLOOD_ORDER.includes(p.blood)) return false; }
+    else if (FILTER.blood && p.blood !== FILTER.blood) return false;
+    return true;
+  });
+}
+
+function sortFlat(list) {
+  const age = p => { const a = ageOf(p); return a == null ? Infinity : a; };
+  if (FILTER.sort === 'age-asc') return [...list].sort((x, y) => age(x) - age(y) || x.naam.localeCompare(y.naam, 'hi'));
+  if (FILTER.sort === 'age-desc') return [...list].sort((x, y) => (age(y) === Infinity ? -1 : age(x) === Infinity ? 1 : age(y) - age(x)) || x.naam.localeCompare(y.naam, 'hi'));
+  if (FILTER.sort === 'name') return [...list].sort((x, y) => x.naam.localeCompare(y.naam, 'hi'));
+  return sortPeople(list);
+}
+
+function filterText() {
+  const t = [];
+  if (FILTER.type === 'college') t.push('🎓 कॉलेज विद्यार्थी');
+  if (FILTER.type === 'school') t.push('🏫 स्कूल विद्यार्थी');
+  if (FILTER.type === 'work') t.push('💼 नौकरी / व्यवसाय');
+  if (FILTER.min !== '' || FILTER.max !== '') t.push(`आयु ${FILTER.min !== '' ? FILTER.min : '0'}–${FILTER.max !== '' ? FILTER.max : '∞'}`);
+  if (FILTER.blood) t.push('रक्त समूह ' + (FILTER.blood === 'other' ? 'अन्य' : FILTER.blood));
+  if (FILTER.sort !== 'addr') t.push({ 'age-asc': 'आयु: छोटे से बड़े', 'age-desc': 'आयु: बड़े से छोटे', name: 'नाम क्रम' }[FILTER.sort]);
+  return t.join(' · ');
+}
+
+// फ़िल्टर वाले बटन/चयन की स्थिति स्क्रीन पर दिखाएँ
+function syncFilterUI() {
+  document.querySelectorAll('#typeChips .chip').forEach(b => b.classList.toggle('on', b.dataset.type === FILTER.type));
+  $('ageMin').value = FILTER.min; $('ageMax').value = FILTER.max;
+  $('agePreset').value = (FILTER.min !== '' || FILTER.max !== '') && AGE_PRESETS[`${FILTER.min}-${FILTER.max}`] ? `${FILTER.min}-${FILTER.max}` : '';
+  $('sortSel').value = FILTER.sort;
+  const cnt = {}; DATA.forEach(p => { if (p.blood) { const k = BLOOD_ORDER.includes(p.blood) ? p.blood : 'other'; cnt[k] = (cnt[k] || 0) + 1; } });
+  const opts = ['<option value="">सभी</option>', ...BLOOD_ORDER.filter(b => cnt[b]).map(b => `<option value="${b}">${b} (${cnt[b]})</option>`), cnt.other ? `<option value="other">अन्य (${cnt.other})</option>` : ''];
+  $('bloodSel').innerHTML = opts.join(''); $('bloodSel').value = FILTER.blood;
+  $('bloodNote').hidden = Object.keys(cnt).length > 0;
+  const extra = (FILTER.min !== '' || FILTER.max !== '' ? 1 : 0) + (FILTER.blood ? 1 : 0) + (FILTER.sort !== 'addr' ? 1 : 0);
+  $('filterBadge').textContent = extra; $('filterBadge').hidden = !extra;
+  $('filterReset').hidden = !(extra || FILTER.type);
+}
+
+function bindFilters() {
+  const again = () => render(true);
+  $('agePreset').innerHTML = Object.entries(AGE_PRESETS).map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  $('typeChips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; FILTER.type = b.dataset.type; again(); });
+  $('ageMin').addEventListener('input', e => { FILTER.min = e.target.value; again(); });
+  $('ageMax').addEventListener('input', e => { FILTER.max = e.target.value; again(); });
+  $('agePreset').addEventListener('change', e => {
+    const v = e.target.value;
+    if (v) { [FILTER.min, FILTER.max] = v.split('-'); } else { FILTER.min = FILTER.max = ''; }
+    again();
+  });
+  $('bloodSel').addEventListener('change', e => { FILTER.blood = e.target.value; again(); });
+  $('sortSel').addEventListener('change', e => { FILTER.sort = e.target.value; again(); });
+  $('filterReset').addEventListener('click', () => { Object.assign(FILTER, { type: '', min: '', max: '', blood: '', sort: 'addr' }); again(); });
+}
 
 /* ---------- क्रम (sorting): मोहल्ला → गली नंबर → मकान नंबर ---------- */
 const isNum = g => /^\d+$/.test(g);
@@ -287,13 +413,13 @@ function card(p, n) {
     : `<div class="call none">नंबर उपलब्ध नहीं</div>`;
   const select = `<label class="person-select"><input class="person-checkbox" type="checkbox" data-person="${esc(personKey(p))}" ${SELECTED.has(personKey(p)) ? 'checked' : ''} ${p.phone ? '' : 'disabled'}><span>संदेश के लिए चुनें</span></label>`;
   const rows = [
-    ['पता', p.pata], ['जन्म दिनांक', p.dob], ['शिक्षा / व्यवसाय', p.kaam],
+    ['पता', p.pata], ['जन्म दिनांक', p.dob], ['आयु', ageOf(p) == null ? '' : ageOf(p) + ' वर्ष'], ['रक्त समूह', p.blood], ['शिक्षा / व्यवसाय', p.kaam],
     ['व्यवसाय समय', p.samay], ['गणवेश', p.ganvesh], ['संघ प्रवेश वर्ष', p.varsh],
     ['संघ शिक्षण', p.shikshan],
   ].filter(r => r[1]).map(r => `<dt>${r[0]}</dt><dd>${esc(r[1])}</dd>`).join('');
   return `<article class="card">
     <div class="person-heading"><h3><span class="no">${n}.</span> ${esc(p.naam)}</h3>${select}</div>
-    <span class="tag">${esc(p.mohalla)}</span><span class="tag">${esc(galiLabel(p.gali))}</span>
+    <span class="tag">${esc(p.mohalla)}</span><span class="tag">${esc(galiLabel(p.gali))}</span>${KIND_LABEL[kindOf(p)] ? `<span class="tag edu">${KIND_LABEL[kindOf(p)]}</span>` : ''}${p.blood ? `<span class="tag blood">🩸 ${esc(p.blood)}</span>` : ''}
     ${call}<dl>${rows}</dl></article>`;
 }
 
@@ -317,8 +443,8 @@ function groupedCards(people, showM, showG) {
 // ऊपर की पंक्ति: कुल सूची + सभी मोहल्ले (हर पेज पर दिखती है, चुना हुआ मोहल्ला हाइलाइट)
 function mohBlocks(active) {
   const extra = [...new Set(DATA.map(p => p.mohalla))].filter(m => m && !MOHALLE.includes(m));   // शीट में अलग लिखा नाम भी दिखे
-  return block('#/', 'कुल सूची', DATA.length, 'all' + (active == null ? ' active' : ''))
-    + [...MOHALLE, ...extra].map(m => block('#/' + encodeURIComponent(m), m, DATA.filter(p => p.mohalla === m).length, m === active ? 'active' : '')).join('');
+  return block('#/', 'कुल सूची', FD.length, 'all' + (active == null ? ' active' : ''))
+    + [...MOHALLE, ...extra].map(m => block('#/' + encodeURIComponent(m), m, FD.filter(p => p.mohalla === m).length, m === active ? 'active' : '')).join('');
 }
 
 let VIEW = { people: [], heading: '', file: 'suchi' };
@@ -347,7 +473,9 @@ function render(keepScroll) {
   const q = $('search').value.trim().toLowerCase();
   document.body.classList.toggle('quiet', keepScroll === true || !!q);   // खोज/ऑटो-रिफ़्रेश में एनिमेशन दोबारा न चले
   const blocks = $('blocks'), galiBlocks = $('galiBlocks'), title = $('listTitle'), crumbs = $('crumbs');
-  let people = sortPeople(DATA), heading = '', showM = false, showG = false, file = 'kul-suchi';
+  FD = applyFilters(DATA);
+  const flat = FILTER.sort !== 'addr';          // आयु/नाम क्रम में मोहल्ला-गली के शीर्षक नहीं
+  let people = sortFlat(FD), heading = '', showM = false, showG = false, file = 'kul-suchi';
 
   if (q) {
     people = people.filter(p => [p.naam, p.phone, p.pata, p.mohalla, p.kaam].join(' ').toLowerCase().includes(q));
@@ -360,7 +488,7 @@ function render(keepScroll) {
     heading = 'कुशवाह नगर बस्ती – कुल सूची'; showM = true; showG = true;
   } else {
     const m = parts[0], g = parts[1];
-    const inM = people.filter(p => p.mohalla === m);
+    const inM = people.filter(p => p.mohalla === m);   // (people पहले से सही क्रम में)
     const galis = [...new Set(inM.map(p => p.gali))].sort(galiSort);
     crumbs.innerHTML = `<a href="#/">होम</a><span class="sep">›</span>` +
       (g ? `<a href="#/${encodeURIComponent(m)}">${esc(m)}</a><span class="sep">›</span><b>${esc(galiLabel(g))}</b>` : `<b>${esc(m)}</b>`);
@@ -371,12 +499,15 @@ function render(keepScroll) {
     heading = `${m}${g ? ' – ' + galiLabel(g) : ' – सभी स्वयंसेवक'}`; showG = !g; file = m + (g ? '-' + galiLabel(g) : '-sabhi');
   }
 
-  title.textContent = `${heading} (${people.length})`;
+  if (flat) showM = showG = false;
+  const ft = filterText();
+  title.textContent = `${heading} (${people.length})${ft ? ' · ' + ft : ''}`;
   $('list').innerHTML = people.length ? groupedCards(people, showM, showG)
     : '<div class="empty-msg">कोई स्वयंसेवक नहीं मिला</div>';
   $('tools').hidden = !people.length;
   $('outreach').hidden = !people.length;
-  VIEW = { people, heading, file: file.replace(/[\s\\/:*?"<>|]+/g, '_') };
+  VIEW = { people, heading: heading + (ft ? ' · ' + ft : ''), showM, showG, file: file.replace(/[\s\\/:*?"<>|]+/g, '_') + (ft ? '-filter' : '') };
+  syncFilterUI();
   updateOutreach();
   renderBdayBar();
   if (!q && !keepScroll) window.scrollTo(0, 0);
@@ -421,6 +552,7 @@ function openNextOutreach() {
 const COLS = [
   ['क्र.', (p, i) => i + 1, 5], ['नाम', p => p.naam, 24], ['मोहल्ला', p => p.mohalla, 16], ['गली', p => galiLabel(p.gali), 12],
   ['पता', p => p.pata, 18], ['मोबाइल नंबर', p => p.phone, 14], ['जन्म दिनांक', p => p.dob, 13],
+  ['आयु', p => (ageOf(p) == null ? '' : ageOf(p)), 6], ['रक्त समूह', p => p.blood || '', 10], ['विद्यार्थी', p => (KIND_LABEL[kindOf(p)] || '').replace(/^\S+\s/, ''), 16],
   ['शिक्षा / व्यवसाय', p => p.kaam, 26], ['व्यवसाय समय', p => p.samay, 14], ['गणवेश', p => p.ganvesh, 11],
   ['संघ प्रवेश वर्ष', p => p.varsh, 12], ['संघ शिक्षण', p => p.shikshan, 16],
 ];
@@ -451,17 +583,16 @@ function downloadExcel() {
 function buildPrint() {
   const full = $('optCols').value === 'full';
   const cols = full
-    ? ['क्र.', 'नाम', 'पता', 'मोबाइल', 'जन्म दिनांक', 'शिक्षा / व्यवसाय', 'व्यवसाय समय', 'गणवेश', 'प्रवेश वर्ष', 'संघ शिक्षण']
+    ? ['क्र.', 'नाम', 'पता', 'मोबाइल', 'जन्म दिनांक', 'आयु', 'रक्त', 'शिक्षा / व्यवसाय', 'व्यवसाय समय', 'गणवेश', 'प्रवेश वर्ष', 'संघ शिक्षण']
     : ['क्र.', 'नाम', 'पता', 'मोबाइल'];
   const cells = (p, i) => full
-    ? [i, p.naam, p.pata, p.phone, p.dob, p.kaam, p.samay, p.ganvesh, p.varsh, p.shikshan]
+    ? [i, p.naam, p.pata, p.phone, p.dob, ageOf(p) == null ? '' : ageOf(p), p.blood || '', p.kaam, p.samay, p.ganvesh, p.varsh, p.shikshan]
     : [i, p.naam, p.pata, p.phone];
-  const split = /कुल सूची|सभी|खोज/.test(VIEW.heading);
-  const byGali = !/गली/.test(VIEW.heading);
+  const byGali = VIEW.showG;
   let body = '', pm = null, pg = null;
   VIEW.people.forEach((p, i) => {
-    if (split && !/खोज/.test(VIEW.heading)) {
-      if (p.mohalla !== pm && /कुल सूची/.test(VIEW.heading)) { body += `<tr class="gm"><td colspan="${cols.length}">${esc(p.mohalla)}</td></tr>`; pm = p.mohalla; pg = null; }
+    {
+      if (p.mohalla !== pm && VIEW.showM) { body += `<tr class="gm"><td colspan="${cols.length}">${esc(p.mohalla)}</td></tr>`; pm = p.mohalla; pg = null; }
       if (byGali && p.gali !== pg) { body += `<tr class="gg"><td colspan="${cols.length}">${esc(galiLabel(p.gali))}</td></tr>`; pg = p.gali; }
     }
     body += '<tr>' + cells(p, i + 1).map(v => `<td>${esc(v)}</td>`).join('') + '</tr>';
@@ -609,6 +740,7 @@ $('bdayBack').addEventListener('change', renderBdayModal);
 $('bdayAhead').addEventListener('change', renderBdayModal);
 setInterval(() => { renderBdayBar(); if (!$('bdayModal').hidden) renderBdayModal(); }, 10 * 60 * 1000);   // रात 12 बजे के बाद तारीख़ बदल जाए
 
+bindFilters();
 render();
 loadSheet();
 setInterval(loadSheet, REFRESH_MS);

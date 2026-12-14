@@ -34,6 +34,43 @@
   <section id="blocks" class="blocks"></section>
   <section id="galiBlocks" class="blocks gali"></section>
 
+  <section class="filterbar">
+    <div id="typeChips" class="chips" role="group" aria-label="सूची का प्रकार">
+      <button type="button" class="chip on" data-type="">सभी</button>
+      <button type="button" class="chip" data-type="college">🎓 कॉलेज विद्यार्थी</button>
+      <button type="button" class="chip" data-type="school">🏫 स्कूल विद्यार्थी</button>
+      <button type="button" class="chip" data-type="work">💼 नौकरी / व्यवसाय</button>
+    </div>
+    <details id="filters" class="filters">
+      <summary>🔎 आयु · रक्त समूह · क्रम <span id="filterBadge" class="filter-badge" hidden></span></summary>
+      <div class="filter-grid">
+        <label>आयु वर्ग
+          <select id="agePreset"></select>
+        </label>
+        <label>आयु से
+          <input id="ageMin" type="number" inputmode="numeric" min="0" max="120" placeholder="जैसे 18">
+        </label>
+        <label>आयु तक
+          <input id="ageMax" type="number" inputmode="numeric" min="0" max="120" placeholder="जैसे 25">
+        </label>
+        <label>रक्त समूह
+          <select id="bloodSel"><option value="">सभी</option></select>
+        </label>
+        <label>क्रम
+          <select id="sortSel">
+            <option value="addr">पता अनुसार (मोहल्ला → गली → मकान)</option>
+            <option value="age-asc">आयु: छोटे से बड़े</option>
+            <option value="age-desc">आयु: बड़े से छोटे</option>
+            <option value="name">नाम (अ → ह)</option>
+          </select>
+        </label>
+        <button id="filterReset" type="button" class="quiet-button" hidden>✕ फ़िल्टर हटाएँ</button>
+      </div>
+      <p class="filter-note">ℹ️ आयु वाले फ़िल्टर में वही लोग आते हैं जिनकी जन्म तिथि शीट में भरी है।</p>
+      <p id="bloodNote" class="filter-note">ℹ️ अभी शीट में किसी का रक्त समूह नहीं भरा है। फ़ॉर्म में "रक्त समूह" का सवाल जुड़ने के बाद यहाँ अपने आप दिखने लगेगा।</p>
+    </details>
+  </section>
+
   <div class="listhead">
     <h2 id="listTitle" class="list-title"></h2>
     <div id="tools" class="tools" hidden>
